@@ -460,3 +460,38 @@ async def test_retrieve_failure_restores_fusion_fn():
 
     assert exc_info.value.status_code == 500
     assert index.vector_store._hybrid_fusion_fn == original_fusion_fn
+
+
+@pytest.mark.asyncio
+async def test_delete_index_deletes_the_collection():
+    """A deleted index is not restored on startup, and an index created again
+    under the same name does not contain the old documents."""
+    handler = await _handler_with_one_document()
+
+    await handler.delete_index("test_index")
+
+    assert not handler.client.collection_exists("test_index")
+    handler._restore_indexes_from_qdrant()
+    assert handler.list_indexes() == []
+
+    await handler.index_documents("test_index", [Document(text="New document.")])
+    listed = await handler.list_documents_in_index("test_index", limit=10, offset=0)
+    assert [doc.text for doc in listed.documents] == ["New document."]
+
+
+@pytest.mark.asyncio
+async def test_delete_index_failure_keeps_the_index():
+    """The index stays available when Qdrant cannot delete the collection, so
+    the request can be retried."""
+    handler = await _handler_with_one_document()
+
+    with (
+        patch.object(
+            handler.aclient, "delete_collection", side_effect=RuntimeError("boom")
+        ),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await handler.delete_index("test_index")
+
+    assert exc_info.value.status_code == 500
+    assert handler.list_indexes() == ["test_index"]
